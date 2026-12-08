@@ -1,5 +1,6 @@
 import { OMSSServer, ProxyService, type SourceResponse } from '@omss/framework';
 import 'dotenv/config';
+import { resolveVerifiedSources } from './directPlayback/index.js';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { knownThirdPartyProxies } from './thirdPartyProxies.js';
@@ -22,7 +23,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function main() {
-    const serviceVersion = '1.0.5';
+    const serviceVersion = '1.0.6';
     const port = Number(process.env.PORT ?? 3000);
     const coreBaseUrl = (process.env.PUBLIC_URL ?? process.env.RENDER_EXTERNAL_URL ?? `http://localhost:${port}`).replace(/\/$/, '');
     const server = new OMSSServer({
@@ -140,6 +141,29 @@ async function main() {
         adapters: Object.fromEntries(adapterStatus),
         broken_sources: [...adapterStatus].filter(([, status]) => status === 'broken').map(([id]) => id)
     }));
+
+    // Exact catalog IDs; verified manifests only, with progressive discovery for the web gateway.
+    async function directPlayback(media: Parameters<typeof resolveVerifiedSources>[0], reply: any, accept?: string) {
+        reply.header('Cache-Control', 'no-store');
+        if (!accept?.includes('application/x-ndjson')) return { streams: await resolveVerifiedSources(media) };
+        reply.hijack();
+        reply.raw.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
+        reply.raw.write('\n');
+        const send = (event: object) => { if (!reply.raw.destroyed) reply.raw.write(JSON.stringify(event) + '\n'); };
+        try { const streams = await resolveVerifiedSources(media, { onStream: stream => send({ type: 'source', stream }) });
+            send({ type: 'done', count: streams.length }); }
+        catch { send({ type: 'error', message: 'Playback lookup unavailable' }); }
+        finally { reply.raw.end(); }
+    }
+    fastify.get<{ Params: { tmdbId: string } }>('/direct/movie/:tmdbId', async (request, reply) => {
+        if (!isTmdbId(request.params.tmdbId)) return reply.code(400).send({ error: 'Invalid TMDB id' });
+        return directPlayback({ kind: 'movie', tmdbId: Number(request.params.tmdbId) }, reply, request.headers.accept);
+    });
+    fastify.get<{ Params: { tmdbId: string; season: string; episode: string } }>('/direct/tv/:tmdbId/:season/:episode', async (request, reply) => {
+        const { tmdbId, season, episode } = request.params;
+        if (!isTmdbId(tmdbId) || !isEpisodeSelection(season, episode)) return reply.code(400).send({ error: 'Invalid episode' });
+        return directPlayback({ kind: 'tv', tmdbId: Number(tmdbId), season: Number(season), episode: Number(episode) }, reply, request.headers.accept);
+    });
 
     // Use the framework's public routes so TV and OMSS share one SourceService,
     // one cache and the same provider validation instead of two divergent copies.
