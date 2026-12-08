@@ -145,12 +145,15 @@ async function main() {
     // Exact catalog IDs; verified manifests only, with progressive discovery for the web gateway.
     async function directPlayback(media: Parameters<typeof resolveVerifiedSources>[0], reply: any, accept?: string) {
         reply.header('Cache-Control', 'no-store');
-        if (!accept?.includes('application/x-ndjson')) return { streams: await resolveVerifiedSources(media) };
+        const legacyPath = media.kind === 'movie' ? `/v1/movies/${media.tmdbId}` : `/v1/tv/${media.tmdbId}/seasons/${media.season}/episodes/${media.episode}`;
+        const additional = withDeadline(resolveTvStreams(legacyPath).then(result =>
+            (result.body as { streams?: import('./directPlayback/types.js').StreamRecord[] }).streams ?? []), 18000).catch(() => []);
+        if (!accept?.includes('application/x-ndjson')) return { streams: await resolveVerifiedSources(media, {}, additional) };
         reply.hijack();
         reply.raw.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
         reply.raw.write('\n');
         const send = (event: object) => { if (!reply.raw.destroyed) reply.raw.write(JSON.stringify(event) + '\n'); };
-        try { const streams = await resolveVerifiedSources(media, { onStream: stream => send({ type: 'source', stream }) });
+        try { const streams = await resolveVerifiedSources(media, { onStream: stream => send({ type: 'source', stream }) }, additional);
             send({ type: 'done', count: streams.length }); }
         catch { send({ type: 'error', message: 'Playback lookup unavailable' }); }
         finally { reply.raw.end(); }

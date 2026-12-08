@@ -3,7 +3,7 @@ import { resolveVidzeeStreams } from './vidzee.js';
 import { resolveVixStreams } from './vix.js';
 import { verifiedStream } from './validation.js';
 import type { MediaRequest, StreamRecord, ResolutionObserver } from './types.js';
-export async function resolveVerifiedSources(request: MediaRequest, observer: ResolutionObserver = {}) {
+export async function resolveVerifiedSources(request: MediaRequest, observer: ResolutionObserver = {}, additional?: Promise<StreamRecord[]>) {
   const signal = AbortSignal.timeout(24000);
   const pending = new Map<string, Promise<void>>(); const streams: StreamRecord[] = [];
   let active = 0; const waiters: (() => void)[] = [];
@@ -18,6 +18,7 @@ export async function resolveVerifiedSources(request: MediaRequest, observer: Re
   };
   const callbacks = { onStream: publish };
   await Promise.allSettled([
+    additional?.then(found => found.forEach(publish)) ?? Promise.resolve(),
     resolveVidnestStreams(request, signal, callbacks),
     resolveVidzeeStreams(request, {}, '', signal, callbacks),
     resolveVixStreams(request, {}, '', signal, callbacks).then(found => found.forEach(publish)),
